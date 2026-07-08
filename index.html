@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SegregateAI — Smart Waste Segregation Monitoring System</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap');
+  * { box-sizing: border-box; }
+  html, body, #root { height: 100%; margin: 0; }
+  body { font-family: 'Inter', sans-serif; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #99999966; border-radius: 8px; }
+</style>
+</head>
+<body>
+<div id="root">Loading…</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+
+<script type="text/babel" data-presets="react">
+const { useState, useEffect, useRef } = React;
+
+/* ------------------------------------------------------------------ */
+/* Storage helpers (works inside Claude artifacts; degrades gracefully */
+/* to in-memory-only when opened as a plain local file)                */
+/* ------------------------------------------------------------------ */
+async function storageGet(key, shared, fallback) {
+  try {
+    if (!window.storage) return fallback;
+    const res = await window.storage.get(key, shared);
+    return res ? JSON.parse(res.value) : fallback;
+  } catch { return fallback; }
+}
+async function storageSet(key, value, shared) {
+  try { if (window.storage) await window.storage.set(key, JSON.stringify(value), shared); }
+  catch { /* ignore */ }
+}
+
+/* ------------------------------------------------------------------ */
+/* Icon (Font Awesome wrapper)                                         */
+/* ------------------------------------------------------------------ */
+function Icon({ name, size = 16, color, style }) {
+  return <i className={`fa-solid fa-${name}`} style={{ fontSize: size, color, lineHeight: 1, ...style }} />;
+}
+
+/* ------------------------------------------------------------------ */
+/* Design tokens                                                       */
+/* ------------------------------------------------------------------ */
+const THEME = {
+  light: { bg: "#F5F7F5", surface: "#FFFFFF", surface2: "#EEF2EE", border: "#E1E7E1", text: "#12201A", textMuted: "#5B6B62", green: "#22C55E", blue: "#2563EB", gray: "#64748B" },
+  dark:  { bg: "#0B1210", surface: "#101B16", surface2: "#152119", border: "#1F2E26", text: "#EAF3EC", textMuted: "#8FA398", green: "#22C55E", blue: "#60A5FA", gray: "#94A3B8" },
+};
+
+const WASTE_CATEGORIES = [
+  { id: "plastic", label: "Plastic", color: "#3B82F6", disposal: "Rinse and place in the blue recyclables bin.", recycling: "Sent to a plastic recovery facility, shredded, and reprocessed into pellets.", tip: "Skip single-use plastic bags — they jam sorting machinery at recovery plants." },
+  { id: "paper", label: "Paper", color: "#D97706", disposal: "Flatten and keep dry, then place in the paper recyclables bin.", recycling: "Pulped with water and reformed into new paper products.", tip: "A greasy pizza box belongs in organic waste, not paper recycling." },
+  { id: "glass", label: "Glass", color: "#06B6D4", disposal: "Rinse thoroughly and place in the glass collection bin.", recycling: "Crushed into cullet and melted down to form new glass.", tip: "Glass can be recycled endlessly without ever losing quality." },
+  { id: "metal", label: "Metal", color: "#64748B", disposal: "Rinse cans and place in the metal recyclables bin.", recycling: "Shredded and melted for reuse in construction and manufacturing.", tip: "A recycled aluminium can may be back on a shelf within 60 days." },
+  { id: "organic", label: "Organic", color: "#22C55E", disposal: "Place in the green organic waste bin.", recycling: "Composted into nutrient-rich soil or converted into biogas.", tip: "Composting food scraps cuts methane emissions from landfill sites." },
+  { id: "ewaste", label: "Electronic Waste", color: "#A855F7", disposal: "Drop off at a certified e-waste point — never place it in a household bin.", recycling: "Dismantled to recover metals and safely process hazardous parts.", tip: "One discarded battery can contaminate a large volume of soil." },
+  { id: "medical", label: "Medical Waste", color: "#EF4444", disposal: "Seal in a puncture-proof container and return it to a pharmacy or clinic.", recycling: "Incinerated or autoclaved under controlled biohazard protocols.", tip: "Needles and expired medication should never go in household bins." },
+  { id: "textile", label: "Textile Waste", color: "#EC4899", disposal: "Donate wearable items; place worn fabric in the textile collection bin.", recycling: "Shredded into fibre for insulation or blended into new fabric.", tip: "One cotton t-shirt takes over 2,700 litres of water to produce." },
+];
+
+const SEED_BINS = [
+  { id: "BIN-014", location: "Anna Nagar 2nd Ave", fillLevel: 42, temperature: 29, moisture: 38, battery: 88, lastCollection: "2026-07-06" },
+  { id: "BIN-027", location: "T Nagar, Panagal Park", fillLevel: 91, temperature: 31, moisture: 22, battery: 63, lastCollection: "2026-07-04" },
+  { id: "BIN-033", location: "Adyar Bridge Road", fillLevel: 15, temperature: 28, moisture: 55, battery: 95, lastCollection: "2026-07-08" },
+  { id: "BIN-041", location: "Velachery Main Road", fillLevel: 76, temperature: 30, moisture: 40, battery: 71, lastCollection: "2026-07-05" },
+  { id: "BIN-052", location: "Besant Nagar Beach Road", fillLevel: 33, temperature: 29, moisture: 60, battery: 80, lastCollection: "2026-07-07" },
+  { id: "BIN-066", location: "Nungambakkam High Road", fillLevel: 58, temperature: 30, moisture: 35, battery: 54, lastCollection: "2026-07-06" },
+  { id: "BIN-071", location: "Mylapore Tank Street", fillLevel: 8, temperature: 28, moisture: 48, battery: 91, lastCollection: "2026-07-08" },
+];
+
+const SEED_REPORTS = [
+  { id: "RPT-1001", user: "Divya S.", type: "Overflowing bin", location: "T Nagar, Panagal Park", description: "Bin has been overflowing since yesterday evening.", status: "In Progress", date: "2026-07-07" },
+  { id: "RPT-1002", user: "Arjun K.", type: "Mixed waste", location: "Velachery Main Road", description: "Organic and plastic waste dumped together.", status: "Open", date: "2026-07-08" },
+];
+
+const SEED_LEADERBOARD = [
+  { name: "Priya M.", points: 1240 }, { name: "Karthik R.", points: 980 },
+  { name: "Divya S.", points: 860 }, { name: "Arjun K.", points: 705 },
+];
+
+const RECYCLING_CENTERS = [
+  { name: "Greenline Recovery Hub", area: "Perungudi", hours: "8:00 AM – 6:00 PM", contact: "+91 44 2345 1122", accepts: ["Plastic", "Paper", "Glass", "Metal"] },
+  { name: "Adyar Community Composting Yard", area: "Adyar", hours: "7:00 AM – 5:00 PM", contact: "+91 44 2345 3344", accepts: ["Organic", "Textile Waste"] },
+  { name: "Chennai E-Waste Collective", area: "Guindy", hours: "9:00 AM – 7:00 PM", contact: "+91 44 2345 5566", accepts: ["Electronic Waste"] },
+  { name: "CareCycle Medical Drop-off", area: "Kilpauk", hours: "24 hours", contact: "+91 44 2345 7788", accepts: ["Medical Waste"] },
+];
+
+const REWARDS_CATALOG = [
+  { id: "r1", label: "₹100 Grocery Coupon", cost: 400 }, { id: "r2", label: "Recycler Certificate", cost: 250 },
+  { id: "r3", label: "Reusable Compost Kit", cost: 600 }, { id: "r4", label: "Community Champion Badge", cost: 150 },
+];
+
+const DAILY_SEED = [
+  { day: "Mon", kg: 320 }, { day: "Tue", kg: 410 }, { day: "Wed", kg: 380 },
+  { day: "Thu", kg: 460 }, { day: "Fri", kg: 500 }, { day: "Sat", kg: 610 }, { day: "Sun", kg: 540 },
+];
+
+function binStatus(fill) { if (fill >= 90) return "Overflow"; if (fill >= 70) return "Full"; if (fill >= 30) return "Half Full"; return "Empty"; }
+function statusColor(status, t) { return { Empty: t.green, "Half Full": "#D97706", Full: "#F97316", Overflow: "#EF4444" }[status] || t.gray; }
+
+/* ------------------------------------------------------------------ */
+/* UI atoms                                                             */
+/* ------------------------------------------------------------------ */
+function Card({ t, children, style }) {
+  return <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 16, padding: 18, ...style }}>{children}</div>;
+}
+function Pill({ t, color, children }) {
+  return <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, padding: "4px 10px", borderRadius: 999, background: `${color}1A`, color, fontFamily: "'JetBrains Mono', monospace" }}>{children}</span>;
+}
+function GaugeRing({ value, color, size = 64, track }) {
+  const r = (size - 8) / 2, c = 2 * Math.PI * r, off = c - (value / 100) * c;
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <circle cx={size / 2} cy={size / 2} r={r} stroke={track} strokeWidth="6" fill="none" />
+      <circle cx={size / 2} cy={size / 2} r={r} stroke={color} strokeWidth="6" fill="none" strokeDasharray={c} strokeDashoffset={off} strokeLinecap="round" transform={`rotate(-90 ${size / 2} ${size / 2})`} style={{ transition: "stroke-dashoffset 0.6s ease" }} />
+      <text x="50%" y="52%" textAnchor="middle" dominantBaseline="middle" fontFamily="'JetBrains Mono', monospace" fontSize={size * 0.24} fontWeight="600" fill={color}>{Math.round(value)}%</text>
+    </svg>
+  );
+}
+function Btn({ t, children, onClick, variant = "solid", style, disabled, type = "button" }) {
+  const base = { fontFamily: "'Inter', sans-serif", fontWeight: 600, fontSize: 13.5, borderRadius: 10, padding: "10px 16px", cursor: disabled ? "not-allowed" : "pointer", border: "none", display: "inline-flex", alignItems: "center", gap: 8, transition: "all .15s ease", opacity: disabled ? 0.5 : 1 };
+  const variants = { solid: { background: t.green, color: "#08150F" }, outline: { background: "transparent", color: t.text, border: `1px solid ${t.border}` }, ghost: { background: t.surface2, color: t.text } };
+  return <button type={type} disabled={disabled} onClick={onClick} style={{ ...base, ...variants[variant], ...style }}>{children}</button>;
+}
+function inputStyle(t) { return { width: "100%", padding: "10px 12px", borderRadius: 10, border: `1px solid ${t.border}`, background: t.surface2, color: t.text, fontSize: 13.5, boxSizing: "border-box", margin: "6px 0 14px", fontFamily: "'Inter', sans-serif" }; }
+
+/* ------------------------------------------------------------------ */
+/* Lightweight SVG charts (no external chart library)                  */
+/* ------------------------------------------------------------------ */
+function LineChartSVG({ t, data, xKey, yKey, color, height = 220 }) {
+  const w = 600, h = height, pad = 30;
+  const max = Math.max(...data.map(d => d[yKey])) * 1.15;
+  const step = (w - pad * 2) / (data.length - 1);
+  const pts = data.map((d, i) => [pad + i * step, h - pad - (d[yKey] / max) * (h - pad * 2)]);
+  const path = pts.map((p, i) => (i === 0 ? "M" : "L") + p[0] + " " + p[1]).join(" ");
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height }}>
+      {[0.25, 0.5, 0.75, 1].map((f, i) => <line key={i} x1={pad} x2={w - pad} y1={h - pad - f * (h - pad * 2)} y2={h - pad - f * (h - pad * 2)} stroke={t.border} strokeDasharray="3 3" />)}
+      <path d={path} fill="none" stroke={color} strokeWidth="2.5" />
+      {pts.map((p, i) => <circle key={i} cx={p[0]} cy={p[1]} r="3.5" fill={color} />)}
+      {data.map((d, i) => <text key={i} x={pad + i * step} y={h - 8} fontSize="11" fill={t.textMuted} textAnchor="middle" fontFamily="Inter">{d[xKey]}</text>)}
+    </svg>
+  );
+}
+function BarChartSVG({ t, data, xKey, yKey, colorFn, height = 220 }) {
+  const w = 600, h = height, pad = 30;
+  const max = 100;
+  const bw = (w - pad * 2) / data.length * 0.6;
+  const gap = (w - pad * 2) / data.length;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height }}>
+      {data.map((d, i) => {
+        const bh = (d[yKey] / max) * (h - pad * 2);
+        const x = pad + i * gap + (gap - bw) / 2;
+        return (
+          <g key={i}>
+            <rect x={x} y={h - pad - bh} width={bw} height={bh} rx="5" fill={colorFn(d)} />
+            <text x={x + bw / 2} y={h - 10} fontSize="9.5" fill={t.textMuted} textAnchor="middle" fontFamily="'JetBrains Mono', monospace">{d[xKey]}</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+function PieChartSVG({ t, data, size = 220 }) {
+  const total = data.reduce((s, d) => s + d.value, 0);
+  const r = size / 2 - 10, cx = size / 2, cy = size / 2, ir = r * 0.55;
+  let angle = -90;
+  const slices = data.map((d) => {
+    const frac = d.value / total, sweep = frac * 360;
+    const a0 = (angle * Math.PI) / 180, a1 = ((angle + sweep) * Math.PI) / 180;
+    const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+    const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+    const ix0 = cx + ir * Math.cos(a0), iy0 = cy + ir * Math.sin(a0);
+    const ix1 = cx + ir * Math.cos(a1), iy1 = cy + ir * Math.sin(a1);
+    const large = sweep > 180 ? 1 : 0;
+    const path = `M ${ix0} ${iy0} L ${x0} ${y0} A ${r} ${r} 0 ${large} 1 ${x1} ${y1} L ${ix1} ${iy1} A ${ir} ${ir} 0 ${large} 0 ${ix0} ${iy0} Z`;
+    angle += sweep;
+    return { path, color: d.color, name: d.name };
+  });
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 18, flexWrap: "wrap" }}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        {slices.map((s, i) => <path key={i} d={s.path} fill={s.color} stroke={t.surface} strokeWidth="2" />)}
+      </svg>
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {data.map((d) => (
+          <div key={d.name} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: t.textMuted }}>
+            <span style={{ width: 8, height: 8, borderRadius: "50%", background: d.color }} />{d.name}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Landing / Login                                                     */
+/* ------------------------------------------------------------------ */
+function Landing({ t, dark, setDark, onEnter }) {
+  const [name, setName] = useState("");
+  const [role, setRole] = useState("citizen");
+  const roles = [
+    { id: "citizen", label: "Citizen", icon: "leaf", desc: "Classify waste, track bins nearby, earn rewards." },
+    { id: "collector", label: "Waste Collector", icon: "truck", desc: "View routes, update collection status." },
+    { id: "admin", label: "Administrator", icon: "chart-column", desc: "Monitor sensors, manage bins and reports." },
+  ];
+  return (
+    <div style={{ minHeight: "100vh", background: t.bg, color: t.text }}>
+      <div style={{ maxWidth: 1100, margin: "0 auto", padding: "28px 24px 80px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 56 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 36, height: 36, borderRadius: 10, background: t.green, display: "grid", placeItems: "center" }}><Icon name="recycle" size={18} color="#08150F" /></div>
+            <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, fontSize: 18 }}>SegregateAI</span>
+          </div>
+          <button onClick={() => setDark(!dark)} style={{ background: t.surface2, border: `1px solid ${t.border}`, borderRadius: 999, padding: 9, cursor: "pointer" }}>
+            <Icon name={dark ? "sun" : "moon"} size={15} color={t.text} />
+          </button>
+        </div>
+        <div className="sw-landing-grid" style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr", gap: 48, alignItems: "center" }}>
+          <div>
+            <Pill t={t} color={t.green}><Icon name="wand-magic-sparkles" size={11} /> AI-powered waste intelligence</Pill>
+            <h1 style={{ fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, fontSize: 44, lineHeight: 1.1, margin: "18px 0 16px", letterSpacing: "-0.02em" }}>
+              Every bin, sorted.<br />Every stream, <span style={{ color: t.green }}>tracked.</span>
+            </h1>
+            <p style={{ color: t.textMuted, fontSize: 16, lineHeight: 1.6, maxWidth: 460 }}>
+              Smart Waste Segregation Monitoring System pairs on-device image classification with live IoT bin sensors — so citizens sort correctly, collectors route efficiently, and administrators see the whole city's waste stream in real time.
+            </p>
+            <div style={{ display: "flex", gap: 28, marginTop: 32 }}>
+              {[["7", "Live smart bins"], ["8", "Waste categories"], ["24/7", "Sensor uptime"]].map(([v, l]) => (
+                <div key={l}><div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 22, fontWeight: 700, color: t.green }}>{v}</div><div style={{ fontSize: 12, color: t.textMuted }}>{l}</div></div>
+              ))}
+            </div>
+          </div>
+          <Card t={t} style={{ padding: 28 }}>
+            <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 18, marginBottom: 4 }}>Enter the platform</h3>
+            <p style={{ color: t.textMuted, fontSize: 13, marginBottom: 20 }}>Prototype access — pick a role to explore its dashboard.</p>
+            <label style={{ fontSize: 12, fontWeight: 600, color: t.textMuted }}>Your name</label>
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Priya M." style={inputStyle(t)} />
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 20, marginTop: -8 }}>
+              {roles.map((r) => {
+                const active = role === r.id;
+                return (
+                  <button key={r.id} onClick={() => setRole(r.id)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 12, border: `1px solid ${active ? t.green : t.border}`, background: active ? `${t.green}14` : t.surface2, cursor: "pointer", textAlign: "left" }}>
+                    <Icon name={r.icon} size={16} color={active ? t.green : t.textMuted} />
+                    <div><div style={{ fontSize: 14, fontWeight: 600 }}>{r.label}</div><div style={{ fontSize: 11.5, color: t.textMuted }}>{r.desc}</div></div>
+                    <Icon name="chevron-right" size={14} color={t.textMuted} style={{ marginLeft: "auto" }} />
+                  </button>
+                );
+              })}
+            </div>
+            <Btn t={t} style={{ width: "100%", justifyContent: "center" }} onClick={() => onEnter(name.trim() || "Guest User", role)}>
+              Continue as {roles.find((r) => r.id === role).label} <Icon name="chevron-right" size={13} />
+            </Btn>
+          </Card>
+        </div>
+      </div>
+      <style>{`@media (max-width: 860px){ .sw-landing-grid { grid-template-columns: 1fr !important; } }`}</style>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Shell                                                                */
+/* ------------------------------------------------------------------ */
+function Shell({ t, dark, setDark, role, name, points, tabs, active, setActive, onLogout, children }) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+  return (
+    <div style={{ minHeight: "100vh", background: t.bg, color: t.text, display: "flex" }}>
+      <aside className="sw-sidebar" style={{ width: 232, borderRight: `1px solid ${t.border}`, padding: "20px 14px", display: "flex", flexDirection: "column", gap: 4, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 8px", marginBottom: 22 }}>
+          <div style={{ width: 30, height: 30, borderRadius: 8, background: t.green, display: "grid", placeItems: "center" }}><Icon name="recycle" size={15} color="#08150F" /></div>
+          <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, fontSize: 15.5 }}>SegregateAI</span>
+        </div>
+        {tabs.map((tab) => {
+          const isActive = active === tab.id;
+          return (
+            <button key={tab.id} onClick={() => { setActive(tab.id); setMobileOpen(false); }} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: isActive ? `${t.green}18` : "transparent", color: isActive ? t.green : t.textMuted, border: "none", cursor: "pointer", fontSize: 13.5, fontWeight: 600, textAlign: "left" }}>
+              <Icon name={tab.icon} size={15} /> {tab.label}
+            </button>
+          );
+        })}
+        <div style={{ marginTop: "auto", paddingTop: 14, borderTop: `1px solid ${t.border}` }}>
+          <button onClick={onLogout} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: "transparent", color: t.textMuted, border: "none", cursor: "pointer", fontSize: 13, width: "100%" }}>
+            <Icon name="right-from-bracket" size={14} /> Switch role
+          </button>
+        </div>
+      </aside>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 24px", borderBottom: `1px solid ${t.border}`, position: "sticky", top: 0, background: t.bg, zIndex: 5 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button className="sw-menu-btn" onClick={() => setMobileOpen(true)} style={{ display: "none", background: "none", border: "none", cursor: "pointer" }}><Icon name="bars" size={18} color={t.text} /></button>
+            <div>
+              <div style={{ fontSize: 11, color: t.textMuted, textTransform: "uppercase", letterSpacing: "0.06em" }}>{role}</div>
+              <div style={{ fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, fontSize: 16 }}>{tabs.find((x) => x.id === active)?.label}</div>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {typeof points === "number" && <Pill t={t} color={t.green}><Icon name="star" size={11} /> {points} pts</Pill>}
+            <button onClick={() => setDark(!dark)} style={{ background: t.surface2, border: `1px solid ${t.border}`, borderRadius: 999, padding: 8, cursor: "pointer" }}><Icon name={dark ? "sun" : "moon"} size={14} color={t.text} /></button>
+            <div style={{ width: 32, height: 32, borderRadius: "50%", background: t.surface2, display: "grid", placeItems: "center", fontSize: 12.5, fontWeight: 700, color: t.green, border: `1px solid ${t.border}` }}>{name.slice(0, 1).toUpperCase()}</div>
+          </div>
+        </header>
+        <main style={{ padding: 24 }}>{children}</main>
+      </div>
+      {mobileOpen && (
+        <div style={{ position: "fixed", inset: 0, background: "#000000AA", zIndex: 20 }} onClick={() => setMobileOpen(false)}>
+          <aside style={{ width: 232, height: "100%", background: t.bg, borderRight: `1px solid ${t.border}`, padding: "20px 14px" }} onClick={(e) => e.stopPropagation()}>
+            <button onClick={() => setMobileOpen(false)} style={{ background: "none", border: "none", marginBottom: 14, cursor: "pointer" }}><Icon name="xmark" size={16} color={t.text} /></button>
+            {tabs.map((tab) => (
+              <button key={tab.id} onClick={() => { setActive(tab.id); setMobileOpen(false); }} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", borderRadius: 10, background: active === tab.id ? `${t.green}18` : "transparent", color: active === tab.id ? t.green : t.textMuted, border: "none", cursor: "pointer", fontSize: 13.5, fontWeight: 600, width: "100%", textAlign: "left", marginBottom: 2 }}>
+                <Icon name={tab.icon} size={15} /> {tab.label}
+              </button>
+            ))}
+          </aside>
+        </div>
+      )}
+      <style>{`@media (max-width: 860px) { .sw-sidebar { display: none; } .sw-menu-btn { display: inline-flex !important; } }`}</style>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Citizen: classifier                                                 */
+/* ------------------------------------------------------------------ */
+function classifyImage(imgEl) {
+  const canvas = document.createElement("canvas");
+  const size = 48; canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext("2d"); ctx.drawImage(imgEl, 0, 0, size, size);
+  const data = ctx.getImageData(0, 0, size, size).data;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+  r /= n; g /= n; b /= n;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  let h = 0;
+  if (max !== min) {
+    if (max === r) h = ((g - b) / (max - min)) % 6;
+    else if (max === g) h = (b - r) / (max - min) + 2;
+    else h = (r - g) / (max - min) + 4;
+    h = Math.round(h * 60); if (h < 0) h += 360;
+  }
+  const sat = max === 0 ? 0 : (max - min) / max;
+  let candidate;
+  if (sat < 0.12 && max > 150) candidate = "paper";
+  else if (sat < 0.15 && max < 140) candidate = "metal";
+  else if (h >= 80 && h <= 150 && sat > 0.15) candidate = "organic";
+  else if (h >= 190 && h <= 250) candidate = "plastic";
+  else if (h >= 170 && h < 190) candidate = "glass";
+  else if (h >= 270 && h <= 300) candidate = "ewaste";
+  else if (h >= 310 && h <= 345) candidate = "textile";
+  else candidate = "plastic";
+  const confidence = 78 + Math.round(Math.random() * 18);
+  return { candidate, confidence };
+}
+
+function ClassifyPanel({ t, onClassified }) {
+  const [preview, setPreview] = useState(null);
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const fileRef = useRef(null);
+  const handleFile = (file) => {
+    if (!file) return;
+    const url = URL.createObjectURL(file);
+    setPreview(url); setResult(null); setLoading(true);
+    const img = new Image();
+    img.onload = () => {
+      setTimeout(() => {
+        const { candidate, confidence } = classifyImage(img);
+        const cat = WASTE_CATEGORIES.find((c) => c.id === candidate);
+        setResult({ cat, confidence }); setLoading(false);
+        onClassified(cat, confidence);
+      }, 900);
+    };
+    img.src = url;
+  };
+  return (
+    <Card t={t}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+        <Icon name="camera" size={16} color={t.green} />
+        <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16 }}>AI Waste Classifier</h3>
+      </div>
+      <div onClick={() => fileRef.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); handleFile(e.dataTransfer.files[0]); }}
+        style={{ border: `1.5px dashed ${t.border}`, borderRadius: 14, padding: preview ? 12 : 34, textAlign: "center", cursor: "pointer", background: t.surface2 }}>
+        {preview ? <img src={preview} alt="upload preview" style={{ maxHeight: 160, borderRadius: 10, margin: "0 auto", display: "block" }} /> : (
+          <>
+            <Icon name="upload" size={24} color={t.textMuted} style={{ marginBottom: 10 }} />
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Drop an image or click to upload</div>
+            <div style={{ fontSize: 12, color: t.textMuted, marginTop: 4 }}>JPG or PNG · classified instantly on-device</div>
+          </>
+        )}
+      </div>
+      <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => handleFile(e.target.files[0])} />
+      {loading && <div style={{ marginTop: 16, fontSize: 13, color: t.textMuted, display: "flex", alignItems: "center", gap: 8 }}><span className="sw-spin" style={{ width: 14, height: 14, borderRadius: "50%", border: `2px solid ${t.border}`, borderTopColor: t.green, display: "inline-block" }} /> Analyzing image…</div>}
+      {result && !loading && (
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+            <span style={{ width: 10, height: 10, borderRadius: "50%", background: result.cat.color }} />
+            <span style={{ fontWeight: 700, fontSize: 15 }}>{result.cat.label}</span>
+            <Pill t={t} color={result.cat.color}>{result.confidence}% confidence</Pill>
+          </div>
+          <div style={{ fontSize: 13, color: t.textMuted, lineHeight: 1.6 }}>
+            <div style={{ marginBottom: 6 }}><b style={{ color: t.text }}>Disposal:</b> {result.cat.disposal}</div>
+            <div style={{ marginBottom: 6 }}><b style={{ color: t.text }}>Recycling:</b> {result.cat.recycling}</div>
+            <div style={{ display: "flex", gap: 6, alignItems: "flex-start" }}><Icon name="leaf" size={12} color={t.green} style={{ marginTop: 2 }} /><span>{result.cat.tip}</span></div>
+          </div>
+          <div style={{ marginTop: 12, fontSize: 12, color: t.green, fontWeight: 600 }}>+10 points added for correct segregation ✓</div>
+        </div>
+      )}
+      <style>{`.sw-spin { animation: sw-rot 0.7s linear infinite; } @keyframes sw-rot { to { transform: rotate(360deg); } }`}</style>
+    </Card>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared panels                                                       */
+/* ------------------------------------------------------------------ */
+function StatCard({ t, icon, label, value, accent }) {
+  return (
+    <Card t={t}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ width: 36, height: 36, borderRadius: 10, background: `${accent}1A`, display: "grid", placeItems: "center" }}><Icon name={icon} size={16} color={accent} /></div>
+        <div><div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 20, fontWeight: 700 }}>{value}</div><div style={{ fontSize: 12, color: t.textMuted }}>{label}</div></div>
+      </div>
+    </Card>
+  );
+}
+
+function BinList({ t, bins, admin, onCollect }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px,1fr))", gap: 16 }}>
+      {bins.map((b) => {
+        const status = binStatus(b.fillLevel), c = statusColor(status, t);
+        return (
+          <Card key={b.id} t={t}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+              <div>
+                <div style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12, color: t.textMuted }}>{b.id}</div>
+                <div style={{ fontWeight: 700, fontSize: 14, marginTop: 2, display: "flex", alignItems: "center", gap: 5 }}><Icon name="location-dot" size={12} color={t.textMuted} /> {b.location}</div>
+              </div>
+              <GaugeRing value={b.fillLevel} color={c} size={54} track={t.surface2} />
+            </div>
+            <div style={{ margin: "12px 0 10px" }}><Pill t={t} color={c}>{status === "Overflow" && <Icon name="triangle-exclamation" size={10} />} {status}</Pill></div>
+            <div style={{ display: "flex", gap: 14, fontSize: 12, color: t.textMuted, flexWrap: "wrap" }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}><Icon name="temperature-half" size={11} /> {b.temperature}°C</span>
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}><Icon name="droplet" size={11} /> {b.moisture}%</span>
+              <span style={{ display: "flex", alignItems: "center", gap: 4 }}><Icon name="battery-half" size={11} /> {b.battery}%</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 8 }}>Last collection: {b.lastCollection}</div>
+            {admin && <Btn t={t} variant="outline" style={{ width: "100%", justifyContent: "center", marginTop: 12 }} onClick={() => onCollect(b.id)}><Icon name="truck" size={12} /> Mark collected</Btn>}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+function ReportsPanel({ t, reports, setReports, profile, setProfile, addPoints, admin }) {
+  const [form, setForm] = useState({ type: "Overflowing bin", location: "", description: "" });
+  const submit = () => {
+    if (!form.location.trim()) return;
+    const entry = { id: `RPT-${1000 + reports.length + Math.floor(Math.random() * 900)}`, user: profile?.name || "Admin", type: form.type, location: form.location, description: form.description, status: "Open", date: new Date().toISOString().slice(0, 10) };
+    const next = [entry, ...reports]; setReports(next); storageSet("reports", next, true);
+    if (profile) { const p2 = { ...profile, reportsMade: profile.reportsMade + 1 }; setProfile(p2); storageSet("profile", p2, false); addPoints(15); }
+    setForm({ type: "Overflowing bin", location: "", description: "" });
+  };
+  const updateStatus = (id, status) => { const next = reports.map((r) => (r.id === id ? { ...r, status } : r)); setReports(next); storageSet("reports", next, true); };
+  return (
+    <div className="sw-grid-2" style={{ display: "grid", gridTemplateColumns: admin ? "1fr" : "0.9fr 1.1fr", gap: 20 }}>
+      {!admin && (
+        <Card t={t}>
+          <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, marginBottom: 14 }}>Report an issue</h3>
+          <label style={{ fontSize: 12, fontWeight: 600, color: t.textMuted }}>Issue type</label>
+          <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })} style={inputStyle(t)}>
+            {["Overflowing bin", "Damaged bin", "Illegal dumping", "Mixed waste", "Missed collection"].map((o) => <option key={o}>{o}</option>)}
+          </select>
+          <label style={{ fontSize: 12, fontWeight: 600, color: t.textMuted }}>Location</label>
+          <input value={form.location} onChange={(e) => setForm({ ...form, location: e.target.value })} placeholder="e.g. Besant Nagar Beach Road" style={inputStyle(t)} />
+          <label style={{ fontSize: 12, fontWeight: 600, color: t.textMuted }}>Description</label>
+          <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} rows={3} placeholder="What's happening?" style={{ ...inputStyle(t), resize: "vertical" }} />
+          <Btn t={t} onClick={submit} style={{ width: "100%", justifyContent: "center", marginTop: 4 }}><Icon name="paper-plane" size={12} /> Submit report (+15 pts)</Btn>
+        </Card>
+      )}
+      <Card t={t}>
+        <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, marginBottom: 14 }}>{admin ? "All reports" : "Recent reports"}</h3>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {reports.map((r) => (
+            <div key={r.id} style={{ padding: 12, borderRadius: 12, background: t.surface2, border: `1px solid ${t.border}` }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <span style={{ fontWeight: 700, fontSize: 13.5 }}>{r.type}</span>
+                <Pill t={t} color={r.status === "Resolved" ? t.green : r.status === "In Progress" ? "#F59E0B" : t.gray}>{r.status}</Pill>
+              </div>
+              <div style={{ fontSize: 12, color: t.textMuted, display: "flex", alignItems: "center", gap: 4 }}><Icon name="location-dot" size={10} /> {r.location} · {r.date}</div>
+              {r.description && <div style={{ fontSize: 12.5, marginTop: 6 }}>{r.description}</div>}
+              {admin && (
+                <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                  {["Open", "In Progress", "Resolved"].map((s) => (
+                    <button key={s} onClick={() => updateStatus(r.id, s)} style={{ fontSize: 11, padding: "4px 8px", borderRadius: 999, cursor: "pointer", border: `1px solid ${r.status === s ? t.green : t.border}`, background: r.status === s ? `${t.green}1A` : "transparent", color: r.status === s ? t.green : t.textMuted }}>{s}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+      <style>{`@media (max-width: 860px){ .sw-grid-2 { grid-template-columns: 1fr !important; } }`}</style>
+    </div>
+  );
+}
+
+function RewardsPanel({ t, profile, setProfile, leaderboard }) {
+  const redeem = (item) => {
+    if (profile.points < item.cost) return;
+    const next = { ...profile, points: profile.points - item.cost, redeemed: [...(profile.redeemed || []), item.label] };
+    setProfile(next); storageSet("profile", next, false);
+  };
+  return (
+    <div className="sw-grid-2" style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr", gap: 20 }}>
+      <Card t={t}>
+        <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, marginBottom: 4 }}>Redeem rewards</h3>
+        <p style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 16 }}>You have <b style={{ color: t.green }}>{profile.points} points</b> to spend.</p>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          {REWARDS_CATALOG.map((item) => (
+            <div key={item.id} style={{ padding: 14, borderRadius: 12, border: `1px solid ${t.border}`, background: t.surface2 }}>
+              <Icon name="award" size={18} color={t.green} />
+              <div style={{ fontWeight: 700, fontSize: 13, margin: "8px 0 2px" }}>{item.label}</div>
+              <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>{item.cost} pts</div>
+              <Btn t={t} variant={profile.points >= item.cost ? "solid" : "ghost"} disabled={profile.points < item.cost} style={{ width: "100%", justifyContent: "center", fontSize: 12 }} onClick={() => redeem(item)}>Redeem</Btn>
+            </div>
+          ))}
+        </div>
+      </Card>
+      <Card t={t}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}><Icon name="trophy" size={15} color="#F59E0B" /><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16 }}>Leaderboard</h3></div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {leaderboard.map((u, i) => (
+            <div key={u.name} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ width: 22, height: 22, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 11, fontWeight: 700, background: i === 0 ? "#F59E0B33" : t.surface2, color: i === 0 ? "#F59E0B" : t.textMuted }}>{i + 1}</span>
+              <span style={{ fontSize: 13.5, fontWeight: u.name === profile.name ? 700 : 500, color: u.name === profile.name ? t.green : t.text }}>{u.name}{u.name === profile.name ? " (you)" : ""}</span>
+              <span style={{ marginLeft: "auto", fontFamily: "'JetBrains Mono', monospace", fontSize: 12.5, color: t.textMuted }}>{u.points} pts</span>
+            </div>
+          ))}
+        </div>
+      </Card>
+      <style>{`@media (max-width: 860px){ .sw-grid-2 { grid-template-columns: 1fr !important; } }`}</style>
+    </div>
+  );
+}
+
+function CentersPanel({ t }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px,1fr))", gap: 16 }}>
+      {RECYCLING_CENTERS.map((c) => (
+        <Card key={c.name} t={t}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}><Icon name="recycle" size={15} color={t.green} /><h4 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 14.5 }}>{c.name}</h4></div>
+          <div style={{ fontSize: 12.5, color: t.textMuted, display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}><Icon name="location-dot" size={11} /> {c.area}</div>
+          <div style={{ fontSize: 12.5, color: t.textMuted, display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}><Icon name="clock" size={11} /> {c.hours}</div>
+          <div style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 10 }}>{c.contact}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {c.accepts.map((a) => { const cat = WASTE_CATEGORIES.find((x) => x.label === a); return <Pill key={a} t={t} color={cat?.color || t.gray}>{a}</Pill>; })}
+          </div>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Citizen dashboard                                                    */
+/* ------------------------------------------------------------------ */
+function CitizenDashboard({ t, active, profile, setProfile, bins, reports, setReports, leaderboard, setLeaderboard }) {
+  const addPoints = (amt) => {
+    setProfile((p) => { const next = { ...p, points: p.points + amt }; storageSet("profile", next, false); return next; });
+    setLeaderboard((lb) => {
+      const idx = lb.findIndex((x) => x.name === profile.name);
+      let next;
+      if (idx >= 0) { next = [...lb]; next[idx] = { ...next[idx], points: next[idx].points + amt }; }
+      else next = [...lb, { name: profile.name, points: amt }];
+      next.sort((a, b) => b.points - a.points); storageSet("leaderboard", next, true); return next;
+    });
+  };
+  const handleClassified = (cat, confidence) => {
+    const entry = { category: cat.label, confidence, date: new Date().toISOString().slice(0, 10) };
+    setProfile((p) => { const next = { ...p, history: [entry, ...p.history].slice(0, 20) }; storageSet("profile", next, false); return next; });
+    addPoints(10);
+  };
+  if (active === "overview") {
+    const co2 = Math.round(profile.points * 0.18);
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div className="sw-grid-4" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 16 }}>
+          <StatCard t={t} icon="star" label="Reward points" value={profile.points} accent={t.green} />
+          <StatCard t={t} icon="camera" label="Items classified" value={profile.history.length} accent={t.blue} />
+          <StatCard t={t} icon="clipboard-list" label="Reports filed" value={profile.reportsMade} accent="#F59E0B" />
+          <StatCard t={t} icon="leaf" label="Est. CO₂ saved (kg)" value={co2} accent="#A855F7" />
+        </div>
+        <div className="sw-grid-2" style={{ display: "grid", gridTemplateColumns: "1.1fr 0.9fr", gap: 20 }}>
+          <ClassifyPanel t={t} onClassified={handleClassified} />
+          <Card t={t}>
+            <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16, marginBottom: 12 }}>Recent classifications</h3>
+            {profile.history.length === 0 && <p style={{ fontSize: 13, color: t.textMuted }}>Upload a photo to see your history here.</p>}
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              {profile.history.map((h, i) => {
+                const cat = WASTE_CATEGORIES.find((c) => c.label === h.category);
+                return <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: cat?.color }} /><span style={{ fontWeight: 600 }}>{h.category}</span><span style={{ color: t.textMuted, marginLeft: "auto" }}>{h.confidence}% · {h.date}</span></div>;
+              })}
+            </div>
+          </Card>
+        </div>
+        <style>{`@media (max-width: 860px){ .sw-grid-4 { grid-template-columns: repeat(2,1fr) !important; } .sw-grid-2 { grid-template-columns: 1fr !important; } }`}</style>
+      </div>
+    );
+  }
+  if (active === "bins") return <BinList t={t} bins={bins} />;
+  if (active === "reports") return <ReportsPanel t={t} reports={reports} setReports={setReports} profile={profile} setProfile={setProfile} addPoints={addPoints} />;
+  if (active === "rewards") return <RewardsPanel t={t} profile={profile} setProfile={setProfile} leaderboard={leaderboard} />;
+  if (active === "centers") return <CentersPanel t={t} />;
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Collector dashboard                                                  */
+/* ------------------------------------------------------------------ */
+function CollectorDashboard({ t, active, bins, setBins }) {
+  const collect = (id) => { const next = bins.map((b) => (b.id === id ? { ...b, fillLevel: 4, lastCollection: new Date().toISOString().slice(0, 10) } : b)); setBins(next); storageSet("bins", next, true); };
+  const priority = [...bins].sort((a, b) => b.fillLevel - a.fillLevel);
+  if (active === "route") {
+    return (
+      <div>
+        <Card t={t} style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}><Icon name="truck" size={15} color={t.green} /><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15 }}>Optimized collection route — highest fill first</h3></div>
+          <p style={{ fontSize: 12.5, color: t.textMuted, marginTop: 6 }}>{priority.filter((b) => b.fillLevel >= 70).length} bins need urgent collection today.</p>
+        </Card>
+        <BinList t={t} bins={priority} admin onCollect={collect} />
+      </div>
+    );
+  }
+  if (active === "qr") {
+    return (
+      <Card t={t} style={{ maxWidth: 420 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><Icon name="qrcode" size={15} color={t.green} /><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15 }}>Scan bin QR code</h3></div>
+        <p style={{ fontSize: 13, color: t.textMuted, marginBottom: 14 }}>Select a bin ID to simulate a QR scan and mark it cleaned.</p>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {bins.map((b) => (
+            <div key={b.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "10px 12px", borderRadius: 10, background: t.surface2, border: `1px solid ${t.border}` }}>
+              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 12.5 }}>{b.id}</span>
+              <Btn t={t} variant="outline" style={{ fontSize: 11.5, padding: "6px 10px" }} onClick={() => collect(b.id)}><Icon name="circle-check" size={11} /> Mark cleaned</Btn>
+            </div>
+          ))}
+        </div>
+      </Card>
+    );
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin dashboard                                                      */
+/* ------------------------------------------------------------------ */
+function AdminDashboard({ t, active, bins, setBins, reports, setReports, leaderboard, dailyData }) {
+  const totals = { users: 1560 + leaderboard.length, bins: bins.length, collectedToday: bins.filter((b) => b.lastCollection === new Date().toISOString().slice(0, 10)).length, overflow: bins.filter((b) => binStatus(b.fillLevel) === "Overflow").length };
+  const [pieData] = useState(() => WASTE_CATEGORIES.slice(0, 6).map((c) => ({ name: c.label, value: 8 + Math.round(Math.random() * 30), color: c.color })));
+  const collect = (id) => { const next = bins.map((b) => (b.id === id ? { ...b, fillLevel: 4, lastCollection: new Date().toISOString().slice(0, 10) } : b)); setBins(next); storageSet("bins", next, true); };
+  if (active === "analytics") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+        <div className="sw-grid-4" style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 16 }}>
+          <StatCard t={t} icon="users" label="Total users" value={totals.users} accent={t.blue} />
+          <StatCard t={t} icon="trash" label="Smart bins" value={totals.bins} accent={t.green} />
+          <StatCard t={t} icon="truck" label="Collected today" value={totals.collectedToday} accent="#F59E0B" />
+          <StatCard t={t} icon="shield-halved" label="Overflow alerts" value={totals.overflow} accent="#EF4444" />
+        </div>
+        <div className="sw-grid-2" style={{ display: "grid", gridTemplateColumns: "1.3fr 0.7fr", gap: 20 }}>
+          <Card t={t}><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, marginBottom: 12 }}>Waste collected — last 7 days (kg)</h3><LineChartSVG t={t} data={dailyData} xKey="day" yKey="kg" color={t.green} /></Card>
+          <Card t={t}><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, marginBottom: 12 }}>By waste type</h3><PieChartSVG t={t} data={pieData} size={190} /></Card>
+        </div>
+        <Card t={t}>
+          <h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 15, marginBottom: 12 }}>Bin fill levels</h3>
+          <BarChartSVG t={t} data={bins} xKey="id" yKey="fillLevel" colorFn={(b) => statusColor(binStatus(b.fillLevel), t)} />
+        </Card>
+        <style>{`@media (max-width: 860px){ .sw-grid-4 { grid-template-columns: repeat(2,1fr) !important; } .sw-grid-2 { grid-template-columns: 1fr !important; } }`}</style>
+      </div>
+    );
+  }
+  if (active === "bins") return <BinList t={t} bins={bins} admin onCollect={collect} />;
+  if (active === "reports") return <ReportsPanel t={t} reports={reports} setReports={setReports} admin />;
+  if (active === "rewards") return (
+    <Card t={t}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}><Icon name="trophy" size={15} color="#F59E0B" /><h3 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 16 }}>Reward issuance</h3></div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {leaderboard.map((u, i) => (
+          <div key={u.name} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ width: 22, height: 22, borderRadius: "50%", display: "grid", placeItems: "center", fontSize: 11, fontWeight: 700, background: t.surface2, color: t.textMuted }}>{i + 1}</span>
+            <span style={{ fontSize: 13.5 }}>{u.name}</span>
+            <span style={{ marginLeft: "auto", fontFamily: "'JetBrains Mono', monospace", fontSize: 12.5, color: t.green }}>{u.points} pts issued</span>
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+  if (active === "centers") return <CentersPanel t={t} />;
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Root App                                                             */
+/* ------------------------------------------------------------------ */
+const CITIZEN_TABS = [
+  { id: "overview", label: "Overview", icon: "gauge" }, { id: "bins", label: "Smart Bins", icon: "trash" },
+  { id: "reports", label: "Reports", icon: "clipboard-list" }, { id: "rewards", label: "Rewards", icon: "trophy" },
+  { id: "centers", label: "Recycling Centers", icon: "recycle" },
+];
+const COLLECTOR_TABS = [{ id: "route", label: "Collection Route", icon: "truck" }, { id: "qr", label: "Scan Bin QR", icon: "qrcode" }];
+const ADMIN_TABS = [
+  { id: "analytics", label: "Analytics", icon: "chart-column" }, { id: "bins", label: "Smart Bins", icon: "trash" },
+  { id: "reports", label: "Reports", icon: "clipboard-list" }, { id: "rewards", label: "Rewards", icon: "award" },
+  { id: "centers", label: "Recycling Centers", icon: "recycle" },
+];
+
+function App() {
+  const [dark, setDark] = useState(true);
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [bins, setBins] = useState(SEED_BINS);
+  const [reports, setReports] = useState(SEED_REPORTS);
+  const [leaderboard, setLeaderboard] = useState(SEED_LEADERBOARD);
+  const [active, setActive] = useState(null);
+  const [ready, setReady] = useState(false);
+  const t = dark ? THEME.dark : THEME.light;
+
+  useEffect(() => {
+    (async () => {
+      const b = await storageGet("bins", true, SEED_BINS);
+      const r = await storageGet("reports", true, SEED_REPORTS);
+      const lb = await storageGet("leaderboard", true, SEED_LEADERBOARD);
+      setBins(b); setReports(r); setLeaderboard(lb); setReady(true);
+    })();
+  }, []);
+
+  useEffect(() => {
+    const iv = setInterval(() => {
+      setBins((prev) => {
+        const next = prev.map((b) => ({ ...b, fillLevel: Math.min(100, Math.max(0, b.fillLevel + (Math.random() > 0.5 ? 1 : -1) * Math.round(Math.random() * 3))), temperature: Math.min(38, Math.max(24, b.temperature + (Math.random() > 0.5 ? 1 : -1))), moisture: Math.min(90, Math.max(10, b.moisture + (Math.random() > 0.5 ? 1 : -1) * 2)) }));
+        storageSet("bins", next, true); return next;
+      });
+    }, 6000);
+    return () => clearInterval(iv);
+  }, []);
+
+  const enter = async (name, role) => {
+    const existing = await storageGet("profile", false, null);
+    const p = existing && existing.name === name ? existing : { name, points: 40, history: [], reportsMade: 0, redeemed: [] };
+    setProfile(p); storageSet("profile", p, false);
+    setSession({ name, role });
+    setActive(role === "citizen" ? "overview" : role === "collector" ? "route" : "analytics");
+  };
+
+  if (!ready) return <div style={{ minHeight: "100vh", background: t.bg, display: "grid", placeItems: "center", color: t.text }}>Loading platform…</div>;
+  if (!session) return <Landing t={t} dark={dark} setDark={setDark} onEnter={enter} />;
+
+  const tabs = session.role === "citizen" ? CITIZEN_TABS : session.role === "collector" ? COLLECTOR_TABS : ADMIN_TABS;
+  return (
+    <Shell t={t} dark={dark} setDark={setDark} role={session.role} name={session.name} points={session.role === "citizen" ? profile?.points : undefined} tabs={tabs} active={active} setActive={setActive} onLogout={() => setSession(null)}>
+      {session.role === "citizen" && profile && <CitizenDashboard t={t} active={active} profile={profile} setProfile={setProfile} bins={bins} reports={reports} setReports={setReports} leaderboard={leaderboard} setLeaderboard={setLeaderboard} />}
+      {session.role === "collector" && <CollectorDashboard t={t} active={active} bins={bins} setBins={setBins} />}
+      {session.role === "admin" && <AdminDashboard t={t} active={active} bins={bins} setBins={setBins} reports={reports} setReports={setReports} leaderboard={leaderboard} dailyData={DAILY_SEED} />}
+    </Shell>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
